@@ -1,4 +1,5 @@
 from functions.consulta_power_app import BdPowerApp
+import threading
 import pandas as pd
 import win32com.client  # Para acceder a SAP y ejecuta el script
 import psutil  # Para verificar apps abiertas
@@ -143,26 +144,57 @@ class AutoSap:
         self.session.findById("wnd[1]/usr/btnSPOP-OPTION1").press()
 
     def ejecutar(self):
-        self.start_sap()
-        self.sap_connection()
-        for id_operario in self.df_sin_cargar[
-            "Id_operario"
-        ].unique():  # agrupar las ordenes por operario y cargarlas juntas
-            self.seleccionar_trx()
-            self.seleccion_pto_trabajo(id_operario)
-            piezas = self.df_sin_cargar[
-                self.df_sin_cargar["Id_operario"] == id_operario
-            ]
-            primary_keys = piezas["id"].tolist()
-            for _, pieza in piezas.iterrows():
-                self.crear_notificacion_pieza_desaire(
-                    pieza=pieza["Orden"], 
-                    operacion=pieza["Operacion"], 
-                    horno=pieza["Horno"]
-                )
-            self.guardar_notificaciones()
-            BdPowerApp().modificar_estado_cargue_sap(
-                primary_keys
-            )  # actualiza bd para confirmar cargue SAP
-        self.salir_sistema()
-        self.close_sap()
+            self.start_sap()
+            self.sap_connection()
+            for id_operario in self.df_sin_cargar["Id_operario"].unique():
+                self.seleccionar_trx()
+                self.seleccion_pto_trabajo(id_operario)
+
+                piezas = self.df_sin_cargar[self.df_sin_cargar["Id_operario"] == id_operario]
+                primary_keys = piezas["id"].tolist()
+
+                for _, pieza in piezas.iterrows():
+                    self.crear_notificacion_pieza_desaire(
+                        pieza=pieza["Orden"],
+                        operacion=pieza["Operacion"],
+                        horno=pieza["Horno"]
+                    )
+
+                # ---- Watchdog: kill SAP if guardar_notificaciones tarda > 60 s ----
+                timeout_sec = 60
+
+                def _kill_sap():
+                    try:
+                        print(f"[WARN] guardar_notificaciones excedió {timeout_sec}s. Cerrando SAP de forma forzada.")
+                        self.close_sap()
+                    except Exception as e:
+                        print(f"[WARN] Falló cierre forzado de SAP: {e}")
+
+                killer = threading.Timer(timeout_sec, _kill_sap)
+
+                try:
+                    killer.start()
+                    self.guardar_notificaciones()  #puede quedarse bloqueado visualmente
+                except Exception as e:
+                    #Captura cualquier error durante el guardado
+                    print(f"[ERROR] guardar_notificaciones lanzó excepción: {e}")
+                finally:
+                    #Detén el watchdog si terminó antes del timeout
+                    if killer.is_alive():
+                        killer.cancel()
+
+                    #Espera breve si se cerró SAP para liberar el proceso antes de continuar
+                    time.sleep(2)
+
+                    #Ejecuta SIEMPRE la actualización en BD aunque SAP se haya cerrado por fuerza
+                    try:
+                        BdPowerApp().modificar_estado_cargue_sap(primary_keys)
+                    except Exception as e:
+                        print(f"[ERROR] No se pudo actualizar estado en BD: {e}")
+
+            # Intenta salir limpiamente al final
+            try:
+                self.salir_sistema()
+            except Exception:
+                pass
+            self.close_sap()
