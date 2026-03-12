@@ -9,22 +9,32 @@ class BdPowerApp:
 
     def piezas_sin_cargar(self):
         query = """WITH OrdenesUnicas AS (
-                SELECT DISTINCT Orden, Cargado_SAP
-                FROM SF_Cargue_SAP_Hornos WITH(NOLOCK)
-                WHERE Cargado_SAP = 0
-            )
-            SELECT 
-                OU.Orden,
-                OU.Cargado_SAP,
-                MIN(T.id) AS id,
-                MIN(T.Id_operario) AS Id_operario,
-                T.Horno,
-                T.Operacion
-            FROM OrdenesUnicas OU
-            JOIN SF_Cargue_SAP_Hornos T
-                ON OU.Orden = T.Orden 
-            AND OU.Cargado_SAP = T.Cargado_SAP
-            GROUP BY OU.Orden, OU.Cargado_SAP, T.Horno, T.Operacion;
+                        SELECT 
+                            Orden, 
+                            Cargado_SAP, 
+                            MIN(Fecha_cargue_PowerAPP) AS FechaReferencia
+                        FROM SF_Cargue_SAP_Hornos WITH(NOLOCK)
+                        WHERE Cargado_SAP = 0
+                        GROUP BY Orden, Cargado_SAP
+                    )
+                    SELECT 
+                        OU.Orden,
+                        OU.Cargado_SAP,
+                        MIN(T.id) AS id,
+                        MIN(T.Id_operario) AS Id_operario,
+                        T.Horno,
+                        T.Operacion
+                    FROM OrdenesUnicas OU
+                    JOIN SF_Cargue_SAP_Hornos T
+                        ON OU.Orden = T.Orden 
+                        AND OU.Cargado_SAP = T.Cargado_SAP
+                    GROUP BY 
+                        OU.Orden, 
+                        OU.Cargado_SAP, 
+                        OU.FechaReferencia, 
+                        T.Horno, 
+                        T.Operacion
+                    ORDER BY OU.FechaReferencia ASC;
         """
         self.piezas_sin_cargue_SAP = SqlUtilities.get_database_sf(query)
         return self.piezas_sin_cargue_SAP
